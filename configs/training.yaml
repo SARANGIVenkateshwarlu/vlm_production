@@ -1,0 +1,58 @@
+# Training configuration for VLM
+
+# Model
+model:
+  model_name: "HuggingFaceTB/SmolLM-135M-Instruct"
+  image_size: 224
+  num_query_tokens: 32
+  hidden_size: 768
+
+# LoRA
+lora:
+  use_lora: true
+  r: 16
+  alpha: 32
+  dropout: 0.05
+  target_modules: ["q_proj", "v_proj", "k_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+
+# Training
+training:
+  batch_size: 8
+  epochs_qformer: 5
+  epochs_vlm: 5
+  learning_rate_qformer: 1e-4
+  learning_rate_vlm: 5e-4
+  weight_decay: 0.01
+  warmup_steps: 500
+  max_grad_norm: 1.0
+  gradient_accumulation_steps: 4
+  mixed_precision: "bf16"
+  num_workers: 4
+
+# Data
+data:
+  dataset: "conceptual_captions"
+  max_samples: 100000
+  image_column: "image_url"
+  caption_column: "caption"
+  train_val_split: 0.9
+
+# Paths
+paths:
+  output_dir: "./checkpoints"
+  model_dir: "./models"
+  log_dir: "./logs"
+  data_dir: "./data"
+
+# Logging
+logging:
+  use_wandb: true
+  wandb_project: "vlm-training"
+  log_every_n_steps: 10
+  save_every_n_steps: 500
+  eval_every_n_steps: 250
+
+# System
+system:
+  seed: 42
+  device: "auto"

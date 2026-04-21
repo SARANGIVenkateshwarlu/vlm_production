@@ -1,0 +1,188 @@
+# ============================================================
+# Docker Compose for Local Development
+# Services: vLLM API, Streamlit UI, Postgres (metadata), Redis (cache)
+# ============================================================
+
+version: "3.8"
+
+services:
+  # --- vLLM Inference API ---
+  vllm-api:
+    build:
+      context: .
+      dockerfile: Dockerfile.vllm-serve
+    container_name: vlm-vllm-api
+    ports:
+      - "8000:8000"
+    environment:
+      - MODEL_PATH=/app/models
+      - MODEL_NAME=vlm-production-model
+      - CUDA_VISIBLE_DEVICES=0
+      - WORKERS=1
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./models:/app/models:ro
+      - model-cache:/app/cache
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+    networks:
+      - vlm-network
+    restart: unless-stopped
+
+  # --- Streamlit UI ---
+  streamlit:
+    build:
+      context: .
+      dockerfile: Dockerfile.streamlit
+    container_name: vlm-streamlit
+    ports:
+      - "8501:8501"
+    environment:
+      - API_ENDPOINT=http://vllm-api:8000
+      - STREAMLIT_SERVER_PORT=8501
+      - STREAMLIT_SERVER_ADDRESS=0.0.0.0
+    depends_on:
+      vllm-api:
+        condition: service_healthy
+    networks:
+      - vlm-network
+    restart: unless-stopped
+
+  # --- MLflow Tracking Server ---
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.13.0
+    container_name: vlm-mlflow
+    ports:
+      - "5000:5000"
+    environment:
+      - MLFLOW_BACKEND_STORE_URI=postgresql://mlflow:mlflow@postgres:5432/mlflow
+      - MLFLOW_DEFAULT_ARTIFACT_ROOT=s3://vlm-model-artifacts/mlflow
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
+      - AWS_DEFAULT_REGION=${AWS_REGION:-us-east-1}
+    command: >
+      mlflow server
+      --backend-store-uri postgresql://mlflow:mlflow@postgres:5432/mlflow
+      --default-artifact-root /app/mlruns
+      --host 0.0.0.0
+      --port 5000
+    volumes:
+      - mlflow-data:/app/mlruns
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - vlm-network
+    restart: unless-stopped
+
+  # --- PostgreSQL (Metadata Store) ---
+  postgres:
+    image: postgres:16-alpine
+    container_name: vlm-postgres
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_USER=mlflow
+      - POSTGRES_PASSWORD=mlflow
+      - POSTGRES_DB=mlflow
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mlflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - vlm-network
+    restart: unless-stopped
+
+  # --- Redis (Cache) ---
+  redis:
+    image: redis:7-alpine
+    container_name: vlm-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - vlm-network
+    restart: unless-stopped
+
+  # --- Prometheus (Local Metrics) ---
+  prometheus:
+    image: prom/prometheus:v2.51.0
+    container_name: vlm-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus-config.yaml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.enable-lifecycle'
+    networks:
+      - vlm-network
+    restart: unless-stopped
+
+  # --- Grafana (Local Dashboards) ---
+  grafana:
+    image: grafana/grafana:10.4.0
+    container_name: vlm-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_INSTALL_PLUGINS=grafana-piechart-panel
+    volumes:
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    networks:
+      - vlm-network
+    restart: unless-stopped
+
+  # --- MinIO (S3-compatible local storage) ---
+  minio:
+    image: minio/minio:latest
+    container_name: vlm-minio
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      - MINIO_ROOT_USER=minioadmin
+      - MINIO_ROOT_PASSWORD=minioadmin
+    volumes:
+      - minio-data:/data
+    command: server /data --console-address ":9001"
+    networks:
+      - vlm-network
+    restart: unless-stopped
+
+# --- Networks ---
+networks:
+  vlm-network:
+    driver: bridge
+
+# --- Volumes ---
+volumes:
+  model-cache:
+  mlflow-data:
+  postgres-data:
+  redis-data:
+  prometheus-data:
+  grafana-data:
+  minio-data:

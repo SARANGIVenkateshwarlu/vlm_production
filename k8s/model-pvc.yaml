@@ -1,0 +1,33 @@
+# ============================================================
+# Persistent Volume Claim for Model Storage
+# Uses EBS gp3 for high-performance model access
+# ============================================================
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: model-pvc
+  namespace: vlm
+  annotations:
+    volume.beta.kubernetes.io/storage-class: gp3
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 100Gi
+  storageClassName: gp3
+---
+# Storage Class for EBS gp3
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+provisioner: ebs.csi.aws.com
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  type: gp3
+  iops: "3000"
+  throughput: "125"
+  encrypted: "true"
+allowVolumeExpansion: true
